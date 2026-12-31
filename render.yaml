@@ -1,0 +1,29 @@
+# Render Blueprint for the public Quillio website.
+#
+# How to use it:
+#   1. Put this folder (without .env, config.json, products/ or .venv) in a
+#      GitHub repository - .gitignore already keeps those out.
+#   2. In the Render dashboard choose New -> Blueprint, pick the repository and
+#      apply. Render reads this file, installs requirements.txt and starts
+#      Streamlit at https://quillio.onrender.com (change "name" below first if
+#      Render says quillio is already taken, e.g. to quillio-app).
+#
+# Deliberately NO GROQ_API_KEY here: in public mode every visitor pastes their
+# own free Groq key on the Settings page and it is kept only in their browser
+# session. DPF_PUBLIC_MODE=1 makes the app ignore config.json and .env, force
+# Groq as the only provider, hide Ollama/custom API, and give each visitor a
+# private temporary products folder.
+services:
+  - type: web
+    name: quillio
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: DPF_PUBLIC_MODE
+        value: "1"
+      - key: PYTHON_VERSION
+        value: "3.13.4"
