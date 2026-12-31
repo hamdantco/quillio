@@ -12,6 +12,7 @@ import base64
 import html
 import json
 import os
+import random
 import re
 import tempfile
 import time
@@ -540,26 +541,124 @@ def _is_children_book(brief: dict[str, Any]) -> bool:
     return any(keyword in details for keyword in CHILDREN_TOPIC_KEYWORDS)
 
 
-def choose_automatic_idea() -> dict[str, str]:
-    """Pick a proven, practical product idea that has not been made yet.
+def _automatic_used_keys() -> list[str]:
+    """Idea keys already tried from the bank in this browser session."""
 
-    Ideas are tried in order and the first one whose key word does not appear
-    in an existing product filename is chosen, so clicking Automatic several
-    times produces a varied catalogue instead of the same book repeatedly.
+    try:
+        used = st.session_state.get("auto_ideas_used", [])
+        return [str(key) for key in used] if isinstance(used, (list, tuple)) else []
+    except Exception:
+        return []
+
+
+def _remember_automatic_idea(key: str) -> None:
+    """Record a bank idea as tried this session so Automatic keeps rotating."""
+
+    if not key or key == "custom_hint":
+        return
+    try:
+        used = _automatic_used_keys()
+        if key not in used:
+            used.append(key)
+        st.session_state["auto_ideas_used"] = used
+    except Exception:
+        pass
+
+
+def _existing_product_stems() -> str:
+    """Lower-case file names of products already made, for skipping ideas."""
+
+    if not PRODUCTS_DIR.exists():
+        return ""
+    return " ".join(path.stem.lower() for path in PRODUCTS_DIR.glob("*.pdf"))
+
+
+def _automatic_candidates() -> tuple[list[dict[str, str]], list[str]]:
+    """Ideas from the bank that are neither published nor tried this session.
+
+    Returns (candidates, published_keys). When the session has tried every
+    remaining idea, the session's tried list is cleared so the bank rotates
+    again; published ideas stay skipped unless the whole bank is published.
     """
 
-    existing = ""
-    if PRODUCTS_DIR.exists():
-        existing = " ".join(
-            path.stem.lower() for path in PRODUCTS_DIR.glob("*.pdf")
-        )
-    for idea in AUTOMATIC_IDEAS:
-        if idea["key"] not in existing:
-            return idea
-    # Every idea has been used: rotate by date so output still varies.
-    return AUTOMATIC_IDEAS[
-        (datetime.now().timetuple().tm_yday) % len(AUTOMATIC_IDEAS)
-    ]
+    existing = _existing_product_stems()
+    published = [idea["key"] for idea in AUTOMATIC_IDEAS if idea["key"] in existing]
+
+    def fresh(used_keys: list[str]) -> list[dict[str, str]]:
+        return [
+            idea for idea in AUTOMATIC_IDEAS
+            if idea["key"] not in published and idea["key"] not in used_keys
+        ]
+
+    candidates = fresh(_automatic_used_keys())
+    if not candidates:
+        candidates = fresh([])
+        try:
+            st.session_state["auto_ideas_used"] = []
+        except Exception:
+            pass
+    if not candidates:
+        # Every idea in the bank is already published: rotate through the
+        # whole bank at random instead of sticking to one idea.
+        candidates = list(AUTOMATIC_IDEAS)
+    return candidates, published
+
+
+def choose_automatic_idea(hint: str = "") -> dict[str, str]:
+    """Pick a fresh product idea for Automatic mode.
+
+    - With a hint (what the user typed in Automatic mode), the idea is built
+      around that hint: the hint is returned with ``hint`` set and the AI
+      plans the specific topic, audience and chapters around it.
+    - Without a hint, an idea is picked at random from the curated
+      AUTOMATIC_IDEAS bank among those not already published (found in the
+      product folder) and not already tried in this browser session. The
+      random pick means a new session never defaults to the first idea in
+      the bank; when the session has tried them all, the rotation restarts.
+    """
+
+    clean_hint = " ".join(str(hint or "").split())
+    if clean_hint:
+        return {
+            "key": "custom_hint",
+            "topic": clean_hint,
+            "audience": "",
+            "angle": "",
+            "hint": clean_hint,
+        }
+
+    candidates, _published = _automatic_candidates()
+    idea = random.SystemRandom().choice(candidates)
+    return dict(idea)
+
+
+def _current_automatic_idea(hint: str = "") -> dict[str, str]:
+    """The Automatic idea for this browser session, stable until it is used.
+
+    A random pick would otherwise change on every rerun (so the preview could
+    show one idea while a different one was written). The pick is kept in the
+    browser session and replaced when the hint changes, after a creation
+    attempt, after a product is added, or when the form is reset.
+    """
+
+    clean_hint = " ".join(str(hint or "").split())
+    signature = f"hint:{clean_hint}" if clean_hint else f"bank:{_existing_product_stems()}"
+    try:
+        stash = st.session_state.get("auto_idea_current")
+        if (
+            isinstance(stash, dict)
+            and stash.get("signature") == signature
+            and isinstance(stash.get("idea"), dict)
+        ):
+            return dict(stash["idea"])
+    except Exception:
+        pass
+    idea = choose_automatic_idea(clean_hint)
+    try:
+        st.session_state["auto_idea_current"] = {"signature": signature, "idea": idea}
+    except Exception:
+        pass
+    return idea
 
 # Sections every toolkit must contain, matched against its Markdown headings.
 # Job-application books get the CV / cover-letter toolkit.
@@ -3307,7 +3406,18 @@ def _build_brief_prompt(
 
     if mode == "Automatic":
         idea_lines = ""
-        if idea:
+        if idea and idea.get("hint"):
+            idea_lines = f"""
+THE USER'S REQUESTED TOPIC (build a fresh e-book around this request; do not
+replace it with an unrelated subject):
+
+{idea['hint']}
+
+Decide the specific target audience and the reader's outcome yourself so the
+book directly serves this request. Keep the title specific and honest, and
+keep every chapter practical.
+"""
+        elif idea:
             idea_lines = f"""
 CHOSEN PRODUCT IDEA (build the book around this idea; keep it this specific):
 
@@ -3565,18 +3675,30 @@ def create_product_brief(
     currency: str,
     requirements: str,
     chapter_count: int,
+    auto_idea: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Plan the book, validating strictly and retrying until the plan is valid.
 
-    In Automatic mode the topic and audience come from the curated idea bank,
-    so the model plans around a proven product idea instead of inventing one.
+    In Automatic mode the idea comes from ``auto_idea`` when the Create page
+    already picked one for this run, otherwise it is chosen now: a fresh idea
+    built around the user's topic hint if they typed one, or a random unused
+    idea from the curated bank. The model then plans around that idea instead
+    of inventing a vague one.
     """
 
     idea: dict[str, Any] | None = None
     if mode == "Automatic":
-        idea = choose_automatic_idea()
-        topic = idea["topic"]
-        audience = idea["audience"]
+        idea = (
+            dict(auto_idea)
+            if isinstance(auto_idea, dict) and auto_idea
+            else choose_automatic_idea()
+        )
+        if idea.get("hint"):
+            topic = idea["hint"]
+            audience = ""
+        else:
+            topic = idea["topic"]
+            audience = idea["audience"]
 
     prompt = _build_brief_prompt(
         mode,
@@ -3609,7 +3731,11 @@ def create_product_brief(
                 country,
                 currency,
             )
-            if idea:
+            if idea and idea.get("hint"):
+                # Built around the user's own topic hint: keep the specific
+                # topic the plan produced, but mark it as not a bank idea.
+                brief["idea_key"] = ""
+            elif idea:
                 # Keep the chosen idea as the book's identity so later steps
                 # (toolkit, verified resources) match what was planned.
                 brief["topic"] = idea["topic"]
@@ -6054,6 +6180,7 @@ def produce_product(
     requirements: str,
     chapter_count: int,
     status: Any = None,
+    auto_idea: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Plan, write, build and quality-check a complete product.
 
@@ -6062,6 +6189,10 @@ def produce_product(
     retried until complete, and after the full review any blocking issue is
     repaired and the book is reviewed again. Returns the brief, chapters,
     toolkit and the final list of issues.
+
+    In Automatic mode, ``auto_idea`` is the idea the Create page picked for
+    this run (from the user's topic hint or the idea bank); when omitted, a
+    fresh one is chosen.
     """
 
     def say(message: str) -> None:
@@ -6069,8 +6200,12 @@ def produce_product(
             status.write(message)
 
     # 1. Plan -------------------------------------------------------------
-    say("Planning the book..." if mode != "Automatic"
-        else "Choosing a proven product idea and planning the book...")
+    if mode != "Automatic":
+        say("Planning the book...")
+    elif auto_idea and auto_idea.get("hint"):
+        say(f"Planning a fresh e-book around your topic: {auto_idea['hint']}")
+    else:
+        say("Choosing a proven product idea and planning the book...")
     brief = create_product_brief(
         mode,
         topic,
@@ -6079,6 +6214,7 @@ def produce_product(
         currency,
         requirements,
         chapter_count,
+        auto_idea=auto_idea,
     )
     say(f"Selected book: **{brief['title']}**")
     say("Chapter plan:")
@@ -7515,6 +7651,7 @@ CREATE_FORM_KEYS = [
     "create_mode",
     "create_category",
     "create_chapters",
+    "create_auto_hint",
     "create_topic",
     "create_audience",
     "create_country",
@@ -7528,6 +7665,9 @@ def _reset_create_form() -> None:
 
     for key in CREATE_FORM_KEYS:
         st.session_state.pop(key, None)
+    # Start Automatic mode over with a fresh idea and a fresh rotation.
+    st.session_state.pop("auto_idea_current", None)
+    st.session_state.pop("auto_ideas_used", None)
 
 
 def _form_section(number: str, title: str, hint: str) -> None:
@@ -7560,15 +7700,25 @@ def _render_live_preview(
     """The preview card shown beside the form on desktop."""
 
     if mode == "Automatic":
-        cover_title = auto_idea["topic"]
-        desc = auto_idea["audience"]
+        hint_text = str(auto_idea.get("hint", "")).strip()
         chapter_text = f"{chapter_count} chapters, planned automatically"
         context = f"{country} · {currency}" if country or currency else "—"
-        extra = "Chosen for you"
-        hint = (
-            "Automatic mode will pick this unused idea and build the full "
-            "e-book around it."
-        )
+        if hint_text:
+            cover_title = hint_text
+            desc = "A fresh e-book built around your topic."
+            extra = "Your topic"
+            hint = (
+                "Automatic mode will plan and write a fresh e-book around "
+                "your topic."
+            )
+        else:
+            cover_title = auto_idea["topic"]
+            desc = auto_idea["audience"]
+            extra = "Chosen for you"
+            hint = (
+                "Automatic mode picked this fresh, unused idea and will build "
+                "the full e-book around it."
+            )
         ready = True
     else:
         cover_title = topic.strip() or "Your e-book title"
@@ -7651,9 +7801,10 @@ def home_page() -> None:
             )
             if mode == "Automatic":
                 st.caption(
-                    "Automatic picks a proven idea you have not published yet, "
-                    "then plans, writes, builds the toolkit and repairs problems "
-                    "automatically until the book passes the checks."
+                    "Automatic picks a fresh idea (or builds around the topic "
+                    "you type below), then plans, writes, builds the toolkit "
+                    "and repairs problems automatically until the book passes "
+                    "the checks."
                 )
             else:
                 st.caption(
@@ -7705,6 +7856,25 @@ def home_page() -> None:
             country = "Pakistan"
             currency = "PKR"
             requirements = ""
+            auto_hint = ""
+
+            if mode == "Automatic":
+                st.markdown('<div class="dpf-form-rule"></div>', unsafe_allow_html=True)
+                _form_section(
+                    "3",
+                    "Topic (optional)",
+                    "Type what you want the e-book to cover, or leave it empty and Automatic picks a fresh idea for you.",
+                )
+                auto_hint = st.text_input(
+                    "Topic or interest (optional)",
+                    key="create_auto_hint",
+                    placeholder="e.g. Saving money on groceries, Excel for teachers...",
+                    help=(
+                        "A few words about what you want the e-book to be about. "
+                        "Leave it empty to get a fresh idea from the idea bank "
+                        "instead."
+                    ),
+                )
 
             if mode == "Manual":
                 st.markdown('<div class="dpf-form-rule"></div>', unsafe_allow_html=True)
@@ -7779,6 +7949,13 @@ def home_page() -> None:
                 elif mode == "Manual" and not audience.strip():
                     st.error("Please enter a target audience to continue.")
 
+    # The idea for this Automatic run: the user's own topic hint, or a fresh
+    # idea from the bank, kept stable in the session until it is used so the
+    # preview and the book that gets written are the same idea.
+    auto_idea: dict[str, str] = {}
+    if mode == "Automatic":
+        auto_idea = _current_automatic_idea(auto_hint.strip())
+
     with preview_col:
         with st.container(border=True, key="preview_card"):
             _render_live_preview(
@@ -7791,7 +7968,7 @@ def home_page() -> None:
                 currency=currency,
                 requirements=requirements,
                 estimate_label=_label,
-                auto_idea=choose_automatic_idea(),
+                auto_idea=auto_idea,
             )
 
     ready_to_create = submitted and category == "E-book" and (
@@ -7809,6 +7986,14 @@ def home_page() -> None:
         st.session_state["approve_quality_report"] = False
         st.session_state["acknowledge_critical_errors"] = False
 
+        auto_idea_for_run: dict[str, Any] | None = None
+        if mode == "Automatic":
+            auto_idea_for_run = dict(auto_idea)
+            # This idea is now being used: remember it so the next Automatic
+            # preview picks a different fresh one instead of repeating it.
+            _remember_automatic_idea(auto_idea.get("key", ""))
+            st.session_state.pop("auto_idea_current", None)
+
         with st.status("Preparing your e-book...", expanded=True) as status:
             progress = st.progress(0, text="Planning the book...")
 
@@ -7822,6 +8007,7 @@ def home_page() -> None:
                     requirements.strip(),
                     chapter_count,
                     status=status,
+                    auto_idea=auto_idea_for_run,
                 )
                 brief = result["brief"]
                 chapters = result["chapters"]

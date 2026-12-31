@@ -1,0 +1,15 @@
+# Secrets: never commit real keys
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local settings and generated books (personal data, not part of the code)
+config.json
+products/
+
+# Local portable Python runtime and caches
+.runtime/
+__pycache__/
+*.pyc
+.venv/
