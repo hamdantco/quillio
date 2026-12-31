@@ -86,10 +86,16 @@ def _detect_public_mode() -> bool:
     """Whether this copy is running as a shared public website.
 
     Turned on by the DPF_PUBLIC_MODE environment variable (set it in the
-    hosting dashboard) or the same key in Streamlit secrets. In public mode:
+    hosting dashboard) or the same key in Streamlit secrets. Adding
+    GROQ_API_KEY to Streamlit secrets also turns it on by itself, so on
+    Streamlit Community Cloud the owner only has to add the key to Secrets.
+    In public mode:
 
-    - every visitor brings their own Groq API key, kept only in their browser
-      session (never in config.json, .env or the server's environment);
+    - the Groq key comes only from the server's environment configuration
+      (a real GROQ_API_KEY environment variable or GROQ_API_KEY in Streamlit
+      secrets). It is used on the server for every visitor, is never shown,
+      logged, sent to the browser or written to disk, and visitors are never
+      asked to enter a key;
     - generated books go to a private temporary folder for that session, so
       one visitor never sees another visitor's books;
     - nothing is written to the shared config.json and the local-only
@@ -99,7 +105,12 @@ def _detect_public_mode() -> bool:
     if _truthy(os.environ.get("DPF_PUBLIC_MODE")):
         return True
     try:
-        return _truthy(st.secrets.get("DPF_PUBLIC_MODE", ""))
+        if _truthy(st.secrets.get("DPF_PUBLIC_MODE", "")):
+            return True
+        # Putting a shared GROQ_API_KEY in Streamlit secrets is enough on its
+        # own: the app then runs in public/shared-key mode, so every visitor
+        # can generate right away with the owner's key without pasting one.
+        return bool(str(st.secrets.get("GROQ_API_KEY", "") or "").strip())
     except Exception:
         return False
 
@@ -700,6 +711,23 @@ code, pre, kbd, samp,
 [data-testid="stCode"] * {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace !important;
 }
+/* Streamlit draws its own icons (expander arrows, select arrows, alert
+   icons...) as ligature text in the bundled "Material Symbols Rounded" font.
+   The rule above puts Inter on every element, which turned those icons into
+   overlapping words like "keyboard_arrow_down". Give icon spans their font
+   back so the glyphs render as icons. */
+[data-testid="stIconMaterial"],
+span[data-testid="stIconMaterial"] {
+    font-family: 'Material Symbols Rounded' !important;
+    font-weight: normal !important;
+    font-style: normal !important;
+    letter-spacing: normal !important;
+    text-transform: none !important;
+    white-space: nowrap !important;
+    font-feature-settings: 'liga' !important;
+    -webkit-font-feature-settings: 'liga' !important;
+    direction: ltr !important;
+}
 
 [data-testid="stAppViewContainer"] {
     background: var(--dpf-surface);
@@ -836,31 +864,67 @@ code, pre, kbd, samp,
 }
 
 /* ---------- Option pills for radios inside pages ---------- */
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] {
+/* Streamlit 1.67 radio markup (the top-nav pills use the same markup and are
+   restyled separately under .st-key-top_nav below):
+   [role="radiogroup"] > div[data-selected] > label[data-testid="stRadioOption"]
+     > div > div:first-child (outer circle) > div (inner dot)
+     > div[data-testid="stMarkdownContainer"] > p (label text)
+   Colours are set explicitly so the page looks the same whatever theme the
+   host applies (Streamlit Cloud's fallback theme is red / dark in dark mode). */
+[data-testid="stMain"] [data-testid="stRadioGroup"] {
     gap: 6px;
 }
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label {
+[data-testid="stMain"] [data-testid="stRadioOption"] {
     margin: 0;
     padding: 7px 14px;
     border-radius: 999px;
     border: 1px solid transparent;
+    background: transparent;
+    color: var(--dpf-ink) !important;
     transition: background 0.15s ease, border-color 0.15s ease;
 }
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label:hover {
-    background: var(--dpf-hover);
+[data-testid="stMain"] [data-testid="stRadioOption"]:hover {
+    background: var(--dpf-hover) !important;
 }
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) {
-    background: var(--dpf-accent-soft);
-    border-color: var(--dpf-accent-line);
+[data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"],
+[data-testid="stMain"] [data-testid="stRadioOption"]:has(input:checked) {
+    background: var(--dpf-accent-soft) !important;
+    border-color: var(--dpf-accent-line) !important;
 }
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) p {
-    color: var(--dpf-accent-strong);
-}
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label p {
+[data-testid="stMain"] [data-testid="stRadioOption"] p {
+    color: var(--dpf-ink) !important;
     font-weight: 500;
 }
-[data-testid="stMain"] [data-testid="stRadio"] [role="radiogroup"] > label:has(input:checked) p {
-    font-weight: 600;
+[data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] p,
+[data-testid="stMain"] [data-testid="stRadioOption"]:has(input:checked) p {
+    color: var(--dpf-accent-strong) !important;
+    font-weight: 700;
+}
+/* The radio circle: white with a dark ring when unselected, and an accent
+   ring with an accent dot when selected. The top-nav hides this circle. */
+[data-testid="stMain"] [data-testid="stRadioOption"] > div > div:first-child {
+    width: 18px !important;
+    height: 18px !important;
+    border-radius: 50% !important;
+    border: 2px solid #4B5563 !important;
+    background: #FFFFFF !important;
+    box-sizing: border-box !important;
+    flex: none;
+}
+[data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child,
+[data-testid="stMain"] [data-testid="stRadioOption"]:has(input:checked) > div > div:first-child {
+    border-color: var(--dpf-accent-strong) !important;
+    background: #FFFFFF !important;
+}
+[data-testid="stMain"] [data-testid="stRadioOption"] > div > div:first-child > div {
+    width: 8px !important;
+    height: 8px !important;
+    border-radius: 50% !important;
+    background: transparent !important;
+}
+[data-testid="stMain"] [data-testid="stRadioOption"][data-selected="true"] > div > div:first-child > div,
+[data-testid="stMain"] [data-testid="stRadioOption"]:has(input:checked) > div > div:first-child > div {
+    background: var(--dpf-accent-strong) !important;
 }
 
 /* ---------- Top bar: brand, AI engine pill and the main menu ---------- */
@@ -927,32 +991,32 @@ code, pre, kbd, samp,
     margin: 0;
     padding: 13px 30px;
     border-radius: 999px;
-    border: 1px solid var(--dpf-line);
-    background: var(--dpf-surface);
+    border: 1px solid var(--dpf-line) !important;
+    background: var(--dpf-surface) !important;
     box-shadow: var(--dpf-shadow);
     cursor: pointer;
     transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"]:hover {
-    background: var(--dpf-hover);
-    border-color: #C6C9CE;
+    background: var(--dpf-hover) !important;
+    border-color: #C6C9CE !important;
 }
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"]:has(input:checked),
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"][data-selected="true"] {
-    background: var(--dpf-ink);
-    border-color: var(--dpf-ink);
+    background: var(--dpf-ink) !important;
+    border-color: var(--dpf-ink) !important;
     box-shadow: var(--dpf-shadow-hover);
 }
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"] p {
     font-size: 18px;
     font-weight: 600;
     line-height: 1.2;
-    color: var(--dpf-ink);
+    color: var(--dpf-ink) !important;
     white-space: nowrap;
 }
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"]:has(input:checked) p,
 [data-testid="stMain"] .st-key-top_nav [data-testid="stRadioOption"][data-selected="true"] p {
-    color: #FFFFFF;
+    color: #FFFFFF !important;
 }
 /* The dark pill already marks the active page, so hide the round radio dot
    (the first of the two children inside the label's wrapper div). */
@@ -1071,6 +1135,119 @@ a:focus-visible {
     font-weight: 500;
     color: var(--dpf-ink-2);
 }
+
+/* ---------- Form controls: explicit light-theme colours ---------- */
+/* Streamlit Cloud's fallback theme turns fields dark (or red) when a
+   visitor's system is in dark mode and the repo does not ship a theme
+   config. These rules pin every Creation-mode / Settings control to the
+   app's own palette so the page always matches its white surface. */
+[data-testid="stMain"] [data-testid="stTextInputRootElement"],
+[data-testid="stMain"] [data-testid="stTextAreaRootElement"] {
+    background-color: var(--dpf-surface) !important;
+    border: 1px solid var(--dpf-line) !important;
+    border-radius: 10px !important;
+    color: var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stTextInputRootElement"]:focus-within,
+[data-testid="stMain"] [data-testid="stTextAreaRootElement"]:focus-within {
+    border-color: var(--dpf-ink) !important;
+    box-shadow: 0 0 0 1px var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stTextInputField"],
+[data-testid="stMain"] [data-testid="stTextArea"] textarea {
+    background-color: var(--dpf-surface) !important;
+    color: var(--dpf-ink) !important;
+    -webkit-text-fill-color: var(--dpf-ink) !important;
+    caret-color: var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stTextInputField"]::placeholder,
+[data-testid="stMain"] [data-testid="stTextArea"] textarea::placeholder {
+    color: var(--dpf-muted) !important;
+    -webkit-text-fill-color: var(--dpf-muted) !important;
+    opacity: 1 !important;
+}
+/* Selectbox (react-aria combobox) and its dropdown list. */
+[data-testid="stMain"] [data-testid="stSelectbox"] [role="group"] {
+    background-color: var(--dpf-surface) !important;
+    border: 1px solid var(--dpf-line) !important;
+    border-radius: 10px !important;
+    color: var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stSelectbox"] [role="group"]:focus-within {
+    border-color: var(--dpf-ink) !important;
+    box-shadow: 0 0 0 1px var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stSelectbox"] input[role="combobox"] {
+    color: var(--dpf-ink) !important;
+    -webkit-text-fill-color: var(--dpf-ink) !important;
+    caret-color: var(--dpf-ink) !important;
+    background-color: transparent !important;
+}
+[data-testid="stMain"] [data-testid="stSelectbox"] [role="group"] button svg {
+    fill: var(--dpf-muted) !important;
+    color: var(--dpf-muted) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] {
+    background-color: var(--dpf-surface) !important;
+    color: var(--dpf-ink) !important;
+    border: 1px solid var(--dpf-line) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 8px 24px rgba(60, 64, 67, 0.16) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="listbox"] {
+    background-color: transparent !important;
+    color: var(--dpf-ink) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"] {
+    color: var(--dpf-ink) !important;
+    background-color: transparent !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][data-hovered],
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover {
+    background-color: var(--dpf-hover) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] {
+    background-color: var(--dpf-accent-soft) !important;
+    color: var(--dpf-accent-strong) !important;
+    font-weight: 600;
+}
+/* Slider: neutral grey track, dark thumb, dark labels. */
+[data-testid="stMain"] [data-testid="stSlider"] [role="group"] > div > div:first-child {
+    background-image: none !important;
+    background-color: #DDE1E6 !important;
+    border-radius: 999px !important;
+}
+[data-testid="stMain"] [data-testid="stSlider"] [role="group"] > div > div:nth-child(2) {
+    background-color: var(--dpf-ink) !important;
+    border-color: var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stSlider"] [data-testid="stSliderThumbValue"] p {
+    color: var(--dpf-ink) !important;
+    font-weight: 700;
+}
+[data-testid="stMain"] [data-testid="stSlider"] [data-testid="stSliderTickBar"] p {
+    color: var(--dpf-muted) !important;
+}
+/* Checkbox: label text and box use the app palette, not the host theme. */
+[data-testid="stMain"] [data-testid="stCheckbox"] p {
+    color: var(--dpf-ink) !important;
+}
+[data-testid="stMain"] [data-testid="stCheckbox"] label > div:first-of-type {
+    background-color: var(--dpf-surface) !important;
+    border: 1px solid #9AA0A6 !important;
+    color: #FFFFFF !important;
+}
+[data-testid="stMain"] [data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type {
+    background-color: var(--dpf-ink) !important;
+    border-color: var(--dpf-ink) !important;
+    color: #FFFFFF !important;
+}
+[data-testid="stMain"] [data-testid="stCheckbox"] label > div:first-of-type svg {
+    color: #FFFFFF !important;
+    fill: #FFFFFF !important;
+    stroke: #FFFFFF !important;
+}
 [data-testid="stMain"] [data-testid="stCaptionContainer"],
 [data-testid="stMain"] [data-testid="stCaptionContainer"] p {
     color: var(--dpf-muted);
@@ -1087,6 +1264,81 @@ a:focus-visible {
     border-radius: 14px;
     border-color: var(--dpf-line);
 }
+[data-testid="stExpander"] summary {
+    font-weight: 600;
+    color: var(--dpf-ink);
+}
+/* Alert boxes: darker text so warnings and errors stay easy to read. */
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] li {
+    font-weight: 500;
+}
+[data-testid="stAlertContentError"] p,
+[data-testid="stAlertContentError"] li {
+    color: #7F1D1D !important;
+}
+[data-testid="stAlertContentWarning"] p,
+[data-testid="stAlertContentWarning"] li {
+    color: #6B3A06 !important;
+}
+[data-testid="stAlertContentInfo"] p,
+[data-testid="stAlertContentInfo"] li {
+    color: #17357F !important;
+}
+[data-testid="stAlertContentSuccess"] p,
+[data-testid="stAlertContentSuccess"] li {
+    color: #14532D !important;
+}
+
+/* ---------- Quality control report: issue headings ---------- */
+.dpf-issue-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin: 6px 0 12px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--dpf-line);
+    border-left-width: 5px;
+    background: var(--dpf-surface-2);
+    color: var(--dpf-ink);
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+}
+.dpf-issue-tag {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    color: #FFFFFF;
+    background: var(--dpf-ink);
+}
+.dpf-issue-high {
+    background: #FDECEC;
+    border-color: #F1B7B7;
+    border-left-color: #991B1B;
+    color: #7F1D1D;
+}
+.dpf-issue-high .dpf-issue-tag { background: #991B1B; }
+.dpf-issue-medium {
+    background: #FDF3DC;
+    border-color: #EFD08E;
+    border-left-color: #92400E;
+    color: #6B3A06;
+}
+.dpf-issue-medium .dpf-issue-tag { background: #92400E; }
+.dpf-issue-low {
+    background: #E8F1FE;
+    border-color: #B5CFF7;
+    border-left-color: #1D4ED8;
+    color: #17357F;
+}
+.dpf-issue-low .dpf-issue-tag { background: #1D4ED8; }
 
 /* ---------- Digital library (storefront) ---------- */
 .dpf-lib-head {
@@ -1564,6 +1816,24 @@ def escape_html(value: Any) -> str:
     return html.escape(str(value or ""))
 
 
+def md_escape(value: Any) -> str:
+    """Escape Markdown/HTML punctuation so quoted book text shows literally.
+
+    A quote such as "5 * 3 = 15" or a title with underscores must not turn
+    into italics, bold, headings or links in the quality report.
+    """
+
+    text = str(value if value is not None else "")
+    return re.sub(r"([\\`*_{}\[\]()#+!|~<>$])", r"\\\1", text)
+
+
+def md_inline(value: Any) -> str:
+    """Escape text and flatten it to one line for use inside a Markdown
+    paragraph (quotes, titles, reasons and suggestions in the report)."""
+
+    return md_escape(" ".join(str(value if value is not None else "").split()))
+
+
 # =========================================================
 # CONFIGURATION STORAGE
 # =========================================================
@@ -1723,20 +1993,74 @@ def _read_env_file_key() -> str:
 _DOTENV_KEY_AT_STARTUP = _read_env_file_key()
 
 
+# Shown to visitors when the server has no key configured. It never asks the
+# visitor for a key: the owner configures the key on the server.
+SERVER_KEY_MISSING_MESSAGE = (
+    "Product creation is temporarily unavailable: the site's AI key is not "
+    "configured on the server. Please try again later or let the site owner "
+    "know."
+)
+
+
+def _server_env_groq_key() -> str:
+    """GROQ_API_KEY from the real process environment, not from .env.
+
+    load_dotenv() copies the .env file into os.environ at startup, and the
+    Streamlit server re-runs app.py on every interaction. A value in
+    os.environ that matches the .env entry is therefore treated as coming
+    from .env and ignored in public mode; only a key that is set in the
+    server's own environment (hosting dashboard, Docker, systemd, shell)
+    counts. A real environment variable is never overridden by .env, so the
+    two differ whenever the server key is genuinely configured.
+    """
+
+    env_key = os.environ.get("GROQ_API_KEY", "").strip()
+    if env_key and env_key != _read_env_file_key():
+        return env_key
+    return ""
+
+
+def _public_shared_key() -> str:
+    """The site's Groq key in public mode, read from the server only.
+
+    The owner provides it through the server's environment configuration:
+    a real ``GROQ_API_KEY`` environment variable (set it in the hosting
+    dashboard or the server's environment), or ``GROQ_API_KEY = "gsk_..."``
+    in Streamlit secrets (the app's Secrets box on Streamlit Community
+    Cloud, or .streamlit/secrets.toml locally). The local .env file is
+    deliberately ignored in public mode.
+
+    The value is read on the server, never shown, logged, sent to the
+    browser or written to disk.
+    """
+
+    env_key = _server_env_groq_key()
+    if env_key:
+        return env_key
+    try:
+        return str(st.secrets.get("GROQ_API_KEY", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def public_shared_key_active() -> bool:
+    """True when this public site has a server-side key configured."""
+
+    return PUBLIC_MODE and bool(_public_shared_key())
+
+
 def groq_api_key() -> str:
     """The Groq API key.
 
     Local mode: read from .env (or a real environment variable).
-    Public mode: the visitor's own key, kept only in this browser session;
-    the server's .env/environment key is deliberately never used for
-    visitors. The key is never written to config.json, logged or shown.
+    Public mode: only the site's server-side key (a real environment
+    variable or Streamlit secrets). Visitors never supply a key, so nothing
+    from the browser is ever used to build API requests.
+    The key is never written to config.json, logged or shown.
     """
 
     if PUBLIC_MODE:
-        try:
-            return str(st.session_state.get("public_groq_key", "")).strip()
-        except Exception:
-            return ""
+        return _public_shared_key()
 
     env_key = os.environ.get("GROQ_API_KEY", "").strip()
     file_key = _read_env_file_key()
@@ -1752,16 +2076,12 @@ def groq_key_status() -> tuple[bool, str]:
     """Whether a key is configured, without ever revealing it."""
 
     if PUBLIC_MODE:
-        if groq_api_key():
+        if _public_shared_key():
             return True, (
-                "Groq API key loaded for this browser session (never saved "
-                "on the server)."
+                "Groq API key active — this site provides its own key, so "
+                "you can start creating right away."
             )
-        return False, (
-            "No Groq API key for this session yet. Open Settings and paste "
-            "your own free Groq key from https://console.groq.com/keys. It "
-            "is kept only in this browser session."
-        )
+        return False, SERVER_KEY_MISSING_MESSAGE
 
     key = groq_api_key()
     if not key:
@@ -1786,10 +2106,7 @@ def groq_client() -> Any:
     key = groq_api_key()
     if not key:
         if PUBLIC_MODE:
-            raise RuntimeError(
-                "No Groq API key for this session. Open Settings and paste "
-                "your own Groq API key, then try again."
-            )
+            raise RuntimeError(SERVER_KEY_MISSING_MESSAGE)
         raise RuntimeError(
             "No Groq API key found. Add GROQ_API_KEY to the .env file next to "
             "app.py, save it, then try again."
@@ -1867,8 +2184,8 @@ def _groq_runtime_error(exc: Exception, model: str) -> RuntimeError:
     if isinstance(exc, AuthenticationError) or status == 401:
         if PUBLIC_MODE:
             return RuntimeError(
-                "Wrong API key: Groq rejected the key for this session (HTTP "
-                "401). Open Settings and check or replace your Groq API key."
+                "The site's AI key was rejected by Groq (HTTP 401). Please "
+                "try again later or let the site owner know."
             )
         return RuntimeError(
             "Wrong API key: Groq rejected the key in .env (HTTP 401). Check "
@@ -6789,36 +7106,43 @@ def show_quality_report(
                 "source established the claim; it does not by itself prove it false."
             )
             if claims:
+                # Summary table: only the columns that fit comfortably. The
+                # source and evidence for every claim follow in full below,
+                # so nothing important is cut off in a narrow cell.
                 st.dataframe(
                     [
                         {
                             "Chapter": claim.get("chapter_title", ""),
                             "Claim": claim.get("claim", ""),
                             "Status": str(claim.get("status", "")).upper(),
-                            "Source": claim.get("source_url", ""),
-                            "Evidence": claim.get("evidence_quote", ""),
                         }
                         for claim in claims
                     ],
                     use_container_width=True,
                     hide_index=True,
+                    column_config={
+                        "Chapter": st.column_config.TextColumn(width="medium"),
+                        "Claim": st.column_config.TextColumn(width="large"),
+                        "Status": st.column_config.TextColumn(width="small"),
+                    },
                 )
                 for claim in claims:
-                    if claim.get("status") == "verified":
-                        continue
-                    st.write(
-                        f"**{str(claim.get('status', '')).upper()} — "
-                        f"{claim.get('chapter_title', '')}:** {claim.get('claim', '')}"
+                    st.markdown(
+                        f"**{md_inline(str(claim.get('status', '')).upper())} — "
+                        f"{md_inline(claim.get('chapter_title', ''))}:** "
+                        f"{md_inline(claim.get('claim', ''))}"
                     )
                     if claim.get("reason"):
-                        st.write(f"Reason: {claim['reason']}")
+                        st.markdown(f"**Reason:** {md_inline(claim['reason'])}")
                     if claim.get("source_url"):
-                        st.write(
-                            f"Source: {claim.get('source_title', '')} — "
+                        st.markdown(
+                            f"**Source:** {md_inline(claim.get('source_title', ''))} — "
                             f"{claim['source_url']}"
                         )
                     if claim.get("evidence_quote"):
-                        st.write(f"Evidence: \"{claim['evidence_quote']}\"")
+                        st.markdown(
+                            f"**Evidence:** \"{md_inline(claim['evidence_quote'])}\""
+                        )
             else:
                 st.info(
                     "No externally verifiable factual claims were detected. This is "
@@ -6828,7 +7152,13 @@ def show_quality_report(
         with st.expander("How the six scores are calculated", expanded=False):
             for name, note in (quality_report.get("score_notes") or {}).items():
                 weight = (quality_report.get("weights") or {}).get(name)
-                st.write(f"**{name}** (weight {weight:.0%}): {note}")
+                weight_text = (
+                    f"{weight:.0%}" if isinstance(weight, (int, float)) else "n/a"
+                )
+                st.markdown(
+                    f"**{md_inline(name)}** (weight {weight_text}): "
+                    f"{md_inline(note)}"
+                )
             st.caption(
                 "Rule checks drive Practical usefulness, Content depth, Originality "
                 "and repetition, Completeness and Readability. The AI editor's "
@@ -6859,32 +7189,43 @@ def show_quality_report(
     )
 
     for index, issue in enumerate(ordered, start=1):
-        severity = issue["severity"]
-        label = issue["category"].replace("_", " ").title()
+        severity = issue.get("severity", "LOW")
+        label = str(issue.get("category", "issue")).replace("_", " ").title()
+        severity_class = {"HIGH": "high", "MEDIUM": "medium"}.get(severity, "low")
 
-        if severity == "HIGH":
-            st.error(f"HIGH — {label}")
-        elif severity == "MEDIUM":
-            st.warning(f"MEDIUM — {label}")
-        else:
-            st.info(f"LOW — {label}")
+        # Dark, high-contrast heading bar: severity badge + issue name.
+        st.markdown(
+            f'<div class="dpf-issue-head dpf-issue-{severity_class}">'
+            f'<span class="dpf-issue-tag">{escape_html(severity)}</span>'
+            f'<span class="dpf-issue-name">{escape_html(label)}</span>'
+            f"</div>",
+            unsafe_allow_html=True,
+        )
 
-        st.write(f"**Chapter:** {issue['chapter_title']}")
+        st.markdown(
+            f"**Chapter:** {md_inline(issue.get('chapter_title', ''))}"
+        )
 
         if issue.get("quote"):
-            st.write(f"**Problematic text:** {issue['quote']}")
+            st.markdown(
+                f"**Problematic text:** {md_inline(issue['quote'])}"
+            )
 
-        st.write(f"**Reason:** {issue['reason']}")
+        st.markdown(f"**Reason:** {md_inline(issue.get('reason', ''))}")
 
         if issue.get("source_url"):
-            st.write(
-                f"**Checked source:** {issue.get('source_title', '')} — "
+            st.markdown(
+                f"**Checked source:** {md_inline(issue.get('source_title', ''))} — "
                 f"{issue['source_url']}"
             )
         if issue.get("evidence_quote"):
-            st.write(f"**Source evidence:** \"{issue['evidence_quote']}\"")
+            st.markdown(
+                f"**Source evidence:** \"{md_inline(issue['evidence_quote'])}\""
+            )
 
-        st.write(f"**Suggested fix:** {issue['suggestion']}")
+        st.markdown(
+            f"**Suggested fix:** {md_inline(issue.get('suggestion', ''))}"
+        )
 
         if index < len(ordered):
             st.divider()
@@ -7143,7 +7484,12 @@ def show_top_nav() -> str:
         unsafe_allow_html=True,
     )
     if PUBLIC_MODE:
-        st.caption("Public version — bring your own Groq key in Settings.")
+        if public_shared_key_active():
+            st.caption("Public version — ready to use with the site's shared Groq key.")
+        else:
+            st.caption(
+                "Public version — product creation is temporarily unavailable."
+            )
 
     pages = {
         "Create Product": "Create Product",
@@ -7448,9 +7794,15 @@ def home_page() -> None:
                 auto_idea=choose_automatic_idea(),
             )
 
-    if submitted and category == "E-book" and (
+    ready_to_create = submitted and category == "E-book" and (
         mode == "Automatic" or (topic.strip() and audience.strip())
-    ):
+    )
+    if ready_to_create and PUBLIC_MODE and not _public_shared_key():
+        # The key lives only in the server's environment configuration and a
+        # visitor never supplies one, so fail clearly before starting.
+        st.error(SERVER_KEY_MISSING_MESSAGE)
+        ready_to_create = False
+    if ready_to_create:
         st.session_state["pending_product"] = None
         st.session_state["completed_pdf"] = None
         st.session_state["completed_title"] = None
@@ -7952,10 +8304,22 @@ def settings_page() -> None:
     st.write(f"**Product folder:** `{PRODUCTS_DIR}`")
     if PUBLIC_MODE:
         st.caption(
-            "This is the public version of the app. Your settings, your Groq "
-            "API key and the books you generate stay in this browser session "
-            "only. Nothing is saved on the server or shown to other visitors."
+            "This is the public version of the app. Your settings and the "
+            "books you generate stay in this browser session only. Nothing "
+            "is saved on the server disk or shown to other visitors."
         )
+        if _public_shared_key():
+            st.caption(
+                "This site provides its own Groq key, so you can create "
+                "e-books without entering one. The key stays on the server "
+                "and is never shown."
+            )
+        else:
+            st.caption(
+                "This site's Groq key is not configured on the server yet. "
+                "Product creation will work as soon as the site owner adds "
+                "it — visitors do not need to provide a key."
+            )
     else:
         st.caption(
             "Settings are saved in config.json next to app.py. The Groq API key "
@@ -7986,15 +8350,14 @@ def settings_page() -> None:
     api_model = config_value(config, "api_model")
     api_key = ""
     api_json_mode = bool(config.get("api_json_mode", True))
-    public_key_input = ""
 
     with st.container(border=True):
         with st.form("settings_form"):
             if PUBLIC_MODE:
                 st.subheader("AI provider: Groq (cloud API)")
                 st.caption(
-                    "The public version uses Groq only. Your key is sent only "
-                    "to Groq's API and is kept in this browser session."
+                    "The public version uses Groq only. The site's key is "
+                    "configured on the server and is never shown to visitors."
                 )
             else:
                 provider = st.radio(
@@ -8016,41 +8379,23 @@ def settings_page() -> None:
             else:
                 st.warning(key_message)
 
-            if PUBLIC_MODE:
-                public_key_input = st.text_input(
-                    "Your Groq API key (kept for this browser session only)",
-                    value="",
-                    type="password",
-                    key="public_groq_key_input",
-                    help=(
-                        "Create a free key at https://console.groq.com/keys "
-                        "and paste it here. It stays in this browser session, "
-                        "is only sent to Groq, and disappears when you close "
-                        "or reload the session."
-                    ),
-                )
-                if groq_api_key():
-                    st.caption(
-                        "A key is active for this session. Leave the field "
-                        "empty and press Save settings to keep it, or paste a "
-                        "new key to replace it."
-                    )
-                else:
-                    st.caption(
-                        "No key yet. Create a free one at "
-                        "https://console.groq.com/keys and paste it above."
-                    )
-
             if groq_models:
                 model_choices = list(groq_models)
                 if current_groq_model not in model_choices:
                     model_choices.insert(0, current_groq_model)
                 groq_model = st.selectbox(
-                    "Groq model (available to your account)",
+                    (
+                        "Groq model (available to this site)"
+                        if PUBLIC_MODE
+                        else "Groq model (available to your account)"
+                    ),
                     model_choices,
                     index=model_choices.index(current_groq_model),
                     help=(
-                        "Read live from your Groq account. Models marked "
+                        "Read live from the site's Groq key. Models marked "
+                        "whisper, guard or orpheus are not chat models."
+                        if PUBLIC_MODE
+                        else "Read live from your Groq account. Models marked "
                         "whisper, guard or orpheus are not chat models."
                     ),
                 )
@@ -8169,7 +8514,8 @@ def settings_page() -> None:
         new_config = dict(config)
         if PUBLIC_MODE:
             # Session-only settings: nothing is written to the server disk and
-            # the provider stays Groq. An empty key field keeps the session key.
+            # the provider stays Groq. The key is never part of the settings;
+            # it stays in the server's environment configuration.
             new_config.update({
                 "provider": PROVIDER_GROQ,
                 "groq_model": groq_model.strip() or GROQ_DEFAULT_MODEL,
@@ -8177,13 +8523,7 @@ def settings_page() -> None:
                 "groq_json_mode": bool(groq_json_mode),
                 "api_key": "",
             })
-            previous_key = groq_api_key()
-            if public_key_input.strip():
-                st.session_state["public_groq_key"] = public_key_input.strip()
             st.session_state["config"] = new_config
-            if groq_api_key() != previous_key:
-                # A new key may have a different model list.
-                st.session_state.pop("groq_models_cache", None)
             st.session_state.pop("connection_result", None)
             st.session_state["settings_saved"] = True
             # The sidebar is drawn before this page, so rerun to refresh it.
@@ -8217,11 +8557,6 @@ def settings_page() -> None:
         st.success("Settings saved.")
 
     if PUBLIC_MODE:
-        if st.button("Forget my key for this session"):
-            st.session_state.pop("public_groq_key", None)
-            st.session_state.pop("groq_models_cache", None)
-            st.session_state.pop("connection_result", None)
-            st.rerun()
         if st.button("Reset settings to defaults"):
             st.session_state["config"] = dict(DEFAULT_CONFIG)
             st.session_state.pop("connection_result", None)
@@ -8242,7 +8577,10 @@ def settings_page() -> None:
         st.write("Endpoint: `https://api.groq.com` via the official groq SDK")
         st.write(f"Model: `{config_value(active_config, 'groq_model') or GROQ_DEFAULT_MODEL}`")
         if PUBLIC_MODE:
-            st.write("API key: " + ("saved for this session" if key_ok else "**not set**"))
+            if _public_shared_key():
+                st.write("API key: configured on the server (hidden)")
+            else:
+                st.write("API key: **not configured**")
         else:
             st.write("API key: " + ("loaded from .env" if key_ok else "**not set**"))
         if not key_ok:
@@ -8271,9 +8609,10 @@ def settings_page() -> None:
 
     if PUBLIC_MODE:
         st.caption(
-            "This public copy uses your own Groq key, kept only in this "
-            "browser session. It is never written to a file, shown on screen "
-            "or sent anywhere except Groq's API."
+            "This public copy uses the site's own Groq key, kept on the "
+            "server and never written to a file, shown on screen, sent to the "
+            "browser or used anywhere except Groq's API. No visitor ever "
+            "needs a key of their own."
         )
     else:
         st.caption(
